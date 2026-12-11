@@ -20,21 +20,21 @@
   },
   "homepage": "https://github.com/bleach86/e2epaste#readme",
   "dependencies": {
-    "@noble/hashes": "^2.4.0",
+    "@noble/hashes": "^2.5.0",
     "@popperjs/core": "^2.11.8",
     "@zxcvbn-ts/core": "^4.3.0",
     "@zxcvbn-ts/language-common": "^4.2.0",
     "@zxcvbn-ts/language-en": "^4.1.2",
     "bootstrap": "^5.3.9",
-    "dompurify": "^3.5.0",
+    "dompurify": "^3.5.1",
     "highlight.js": "^11.12.0",
-    "marked": "^18.2.1",
+    "marked": "^18.4.1",
     "pako": "^3.0.3",
     "qrcode-generator": "^2.0.4"
   },
   "devDependencies": {
     "compression-webpack-plugin": "^12.0.0",
     "webpack": "^5.113.0",
-    "webpack-cli": "^7.3.1"
+    "webpack-cli": "^7.3.3"
   }
 }
