@@ -25,7 +25,7 @@ e2epaste-format = { path = "crates/e2epaste-format" }
 rocket = { version = "0.5.4", default-features = false, features = ["json"] }
 rocket_dyn_templates = { version = "0.3.0", features = ["minijinja"] }
 rand = "0.10"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.154"
 chrono = "0.4.45"
 fs4 = "1.1.0"
