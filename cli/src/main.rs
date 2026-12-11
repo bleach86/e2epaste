@@ -216,6 +216,11 @@ struct DeleteArgs {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
+    // rustls 0.23.48 deprecated this because ring has no post-quantum key
+    // exchange. Paste contents are already end-to-end encrypted before they
+    // reach TLS, so ring stays; aws-lc-rs would complicate the static musl
+    // and Windows release builds.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let json = cli.json;
     let quiet = cli.quiet;
