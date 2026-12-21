@@ -159,18 +159,34 @@ pub async fn download_attachment(
     if !tickets.is_valid(&ticket.0, &id) {
         return Err(Status::Forbidden);
     }
-    let file = NamedFile::open(db.attachment_path(&id))
+    // A used-up paste isn't deleted here: the connection may still drop, and
+    // the viewer couldn't get the file any other way. See attachment_saved.
+    NamedFile::open(db.attachment_path(&id))
         .await
-        .map_err(|_| Status::NotFound)?;
+        .map_err(|_| Status::NotFound)
+}
 
-    // A used-up paste was only kept for this download. The file is already
-    // open, so it can still be sent after it's deleted.
+/// The viewer has the whole attachment, so a used-up paste, which was only
+/// kept for that, can go. If this never comes, it expires (see
+/// `PasteDB::open_paste`). For any other paste it does nothing.
+#[post("/api/attachment-saved/<id>")]
+pub async fn attachment_saved(
+    db: &State<Arc<PasteDB>>,
+    tickets: &State<Arc<DownloadTickets>>,
+    id: PasteId<'_>,
+    ticket: DownloadTicket,
+) -> Status {
+    let id = id.to_string();
+    if !tickets.is_valid(&ticket.0, &id) {
+        return Status::Forbidden;
+    }
     if db.get_paste(&id).is_some_and(|paste| paste.used_up()) {
         if let Err(e) = db.delete_paste(&id).await {
             eprintln!("Error deleting paste {id}: {e}");
+            return Status::InternalServerError;
         }
     }
-    Ok(file)
+    Status::NoContent
 }
 
 // --- Deleting ---------------------------------------------------------------

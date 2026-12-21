@@ -244,6 +244,18 @@ impl Api {
         .await
     }
 
+    /// Says that the attachment has been saved, so the site can delete a
+    /// used-up paste at once instead of within the hour.
+    pub async fn attachment_saved(&self, id: &str, ticket: &str) -> Result<(), Error> {
+        self.send(Refusing::Paste, Size::Small, true, || {
+            self.http
+                .post(self.url(&format!("api/attachment-saved/{id}")))
+                .header("X-Download-Ticket", ticket)
+        })
+        .await?;
+        Ok(())
+    }
+
     pub async fn delete(&self, id: &str, token: &str) -> Result<(), Error> {
         self.send(Refusing::Delete, Size::Small, false, || {
             self.http

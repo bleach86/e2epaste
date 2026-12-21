@@ -177,6 +177,37 @@ const errors = [];
   const gone = await e2ep(["get", burn.json.url, "--json"]);
   check("burn: then exit 3, not_found", gone.code === 3 && gone.json?.error === "not_found", gone.stdout);
 
+  // The connection drops halfway through the attachment, on the last view.
+  let ticket = null;
+  const requests = [];
+  const site = http.createServer(async (req, res) => {
+    requests.push(`${req.method} ${req.url.split("/")[2]}`);
+    ticket = req.headers["x-download-ticket"] ?? ticket;
+    const body = req.method === "POST" ? Buffer.concat(await req.toArray()) : undefined;
+    const headers = { "Content-Type": "application/json", ...(ticket && { "X-Download-Ticket": ticket }) };
+    const answer = await fetch(BASE + req.url, { method: req.method, body, headers });
+    const bytes = Buffer.from(await answer.arrayBuffer());
+    res.writeHead(answer.status, bytes.length ? { "Content-Length": bytes.length } : {});
+    if (requests.filter((r) => r === "GET download-attachment").length === 1 && req.url.includes("download-attachment")) {
+      res.write(bytes.subarray(0, bytes.length / 2), () => res.destroy());
+    } else {
+      res.end(bytes);
+    }
+  });
+  await new Promise((listening) => site.listen(0, "127.0.0.1", listening));
+  const fileBytes = random(2 * 1048576);
+  const filePath = path.join(work, "burned.bin");
+  fs.writeFileSync(filePath, fileBytes);
+  const withFile = await e2ep(["--json", "--burn", "--attach", filePath], { input: "once" });
+  const dir = fs.mkdtempSync(path.join(work, "out-"));
+  const flaky = withFile.json.url.replace(/^https?:\/\/[^/]+/, `http://127.0.0.1:${site.address().port}`);
+  const got = await e2ep(["get", flaky, "--json", "--attachment-dir", dir]);
+  check("burn: a download that breaks off is started again", got.code === 0 && sameFile(path.join(dir, "burned.bin"), fileBytes) && fs.readdirSync(dir).length === 1,
+    got.stdout + got.stderr + requests);
+  const left = await fetch(`${BASE}/api/download-attachment/${withFile.json.id}`, { headers: { "X-Download-Ticket": ticket } });
+  check("burn: then the site is told, and deletes the file", requests.at(-1) === "POST attachment-saved" && left.status === 404, `${requests} ${left.status}`);
+  site.close();
+
   const timed = await e2ep(["--json", "--delete-after-open", "10m"], { input: "timed" });
   check("timer: create reports it", timed.json.delete_after_open_seconds === 600);
   const before = await e2ep(["info", timed.json.url, "--json"]);

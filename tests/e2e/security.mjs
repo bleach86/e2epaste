@@ -258,12 +258,32 @@ const plain = await createPaste({ text: "the quick brown fox" });
     URL.createObjectURL = (blob) => { blob.arrayBuffer().then((b) => window.__dl.push(Array.from(new Uint8Array(b)))); return create(blob); };
     HTMLAnchorElement.prototype.click = function () {};
   });
+  // The connection drops during the first download: nothing is lost.
+  await p.evaluate(() => {
+    const real = window.fetch;
+    window.fetch = async (url, options) => {
+      const response = await real(url, options);
+      if (!String(url).includes("/api/download-attachment/")) return response;
+      window.fetch = real;
+      await response.arrayBuffer();
+      throw new TypeError("network error");
+    };
+  });
   await p.click("#download-link");
+  await p.waitForFunction(() => /try again/.test(document.getElementById("download-status").textContent), { timeout: 20000 });
+  check("tickets: a last download that fails can be tried again", !(await p.$eval("#download-link", (e) => e.disabled)));
+  const [saved] = await Promise.all([
+    p.waitForResponse((r) => r.url().includes("/api/attachment-saved/"), { timeout: 20000 }),
+    p.click("#download-link"),
+  ]);
   await p.waitForFunction(() => window.__dl.length === 1, { timeout: 20000 });
   check("tickets: the viewer downloads the attachment", Buffer.compare(Buffer.from(await p.evaluate(() => window.__dl[0])), bytes) === 0);
-  // The burned paste and its file were deleted after the first download, so
-  // the page doesn't offer a second one (a click would only get a 404).
-  check("tickets: a burned paste's file is deleted after its download", !(await api(`/paste/${withFile.id}`)).ok);
+  // The burned paste and its file were deleted once the page had the file,
+  // so it doesn't offer another download (a click would only get a 404).
+  const ticket = { headers: { "X-Download-Ticket": saved.request().headers()["x-download-ticket"] } };
+  check("tickets: a burned paste's file is deleted after its download",
+    saved.status() === 204 && (await api(`/api/download-attachment/${withFile.id}`, ticket)).status === 404);
+  check("tickets: saying so without a ticket is refused", (await api(`/api/attachment-saved/${withFile.id}`, { method: "POST" })).status === 403);
   check("tickets: the page says the last view's download can't be repeated",
     (await p.$eval("#download-link", (e) => e.disabled)) && /last view/.test(await p.$eval("#download-status", (e) => e.textContent)),
     await p.$eval("#download-status", (e) => e.textContent));

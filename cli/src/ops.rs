@@ -15,6 +15,10 @@ use crate::error::Error;
 use crate::link::{DeleteLink, PasteLink};
 use crate::report;
 
+/// How often to start an attachment's download (each start is also retried,
+/// see `Api::download`).
+const DOWNLOAD_TRIES: u64 = 3;
+
 /// Progress messages ("Uploading... 40%"), for showing on stderr.
 pub type Progress<'a> = &'a (dyn Fn(&str) + Sync);
 
@@ -357,10 +361,31 @@ pub async fn get(options: GetOptions, progress: Progress<'_>) -> Result<GotPaste
                     // A site that has since turned attachments off still
                     // serves old ones.
                     let max_file = limits.max_file_bytes.unwrap_or(crypto::FILE_BYTES_CEILING);
-                    let saved = download(
-                        &api, &secrets, version, max_file, &link.id, ticket, dir, &name, progress,
-                    )
-                    .await;
+                    let download = || {
+                        download(
+                            &api, &secrets, version, max_file, &link.id, ticket, dir, &name,
+                            progress,
+                        )
+                    };
+                    let mut saved = download().await;
+                    // The view is used, so a download that breaks off is
+                    // started again: this ticket is the only way to get it.
+                    for wait in 1..DOWNLOAD_TRIES {
+                        if !matches!(saved, Err(Error::Network(_))) {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                        match download().await {
+                            // Older sites delete it after the first try.
+                            Err(Error::NotFound) => break,
+                            again => saved = again,
+                        }
+                    }
+                    if saved.is_ok() && opened.last_view {
+                        // Only so it's deleted sooner: older sites don't
+                        // know this and have deleted it already.
+                        let _ = api.attachment_saved(&link.id, ticket).await;
+                    }
                     Some(match saved {
                         Ok((path, size)) => SavedAttachment {
                             name,

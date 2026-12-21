@@ -565,8 +565,8 @@ function setAttachmentBusy(busy, status) {
 }
 
 // Whether the attachment has been downloaded on the paste's last view. The
-// server deletes the paste once that download finishes, so another attempt
-// would only get a 404.
+// server deletes the paste once it's told so, and another attempt would only
+// get a 404.
 let lastDownloadDone = false;
 
 attachmentButton.addEventListener("click", async () => {
@@ -605,6 +605,13 @@ attachmentButton.addEventListener("click", async () => {
     saveBlob(file, fileName);
     if (opened.last_view) {
       lastDownloadDone = true;
+      // The server only kept the file for this. If it doesn't hear, it
+      // deletes it within the hour.
+      fetch(`/api/attachment-saved/${paste.id}`, {
+        method: "POST",
+        headers: { "X-Download-Ticket": opened.download_ticket },
+        keepalive: true,
+      }).catch(() => {});
       setAttachmentBusy(false, "Downloaded. This was the paste's last view, so it can't be downloaded again.");
       attachmentButton.disabled = true;
     } else {
@@ -612,9 +619,8 @@ attachmentButton.addEventListener("click", async () => {
     }
   } catch (e) {
     console.error(e);
-    // On the last view a 404 means the paste has already gone: the first
-    // download finished (the file may have been saved even if the page
-    // didn't hear) and the server deleted it.
+    // On the last view a 404 means the paste has already gone: the server
+    // only keeps the file for an hour after that.
     setAttachmentBusy(
       false,
       e instanceof TooLargeError

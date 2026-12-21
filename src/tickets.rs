@@ -29,7 +29,7 @@ impl DownloadTickets {
 
     /// Whether the ticket was issued for `paste_id` and hasn't expired. It
     /// can be used more than once, so a viewer can download the attachment
-    /// again; a used-up paste is deleted after its first download anyway.
+    /// again; a used-up paste is deleted once its viewer has it anyway.
     pub fn is_valid(&self, ticket: &str, paste_id: &str) -> bool {
         let tickets = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
         tickets
