@@ -305,8 +305,8 @@ markdownToggle.addEventListener("click", (event) => {
 });
 
 // Why /api/open refused: "wrong-key" (link or password), "not-found",
-// "rate-limited" (with `retryAfter` seconds), "network" (no answer at all)
-// or "failed".
+// "rate-limited" (with `retryAfter` seconds), "network" (no answer at all),
+// "cut-off" (part of the paste, so the view is used) or "failed".
 class OpenError extends Error {
   constructor(kind, retryAfter = null) {
     super(`Opening the paste failed: ${kind}`);
@@ -329,7 +329,11 @@ async function requestOpen(proof) {
     throw new OpenError("network");
   }
   if (response.ok) {
-    return response.json();
+    try {
+      return await response.json();
+    } catch {
+      throw new OpenError("cut-off");
+    }
   }
   const kinds = { 403: "wrong-key", 404: "not-found", 429: "rate-limited" };
   const body = await response.json().catch(() => ({}));
@@ -431,6 +435,8 @@ function showOpenError(error) {
       error.retryAfter ?? 60,
     )}.`,
     network: "The paste couldn't be fetched. Check your connection and reload the page.",
+    "cut-off":
+      "The connection dropped while the paste was arriving, which used one of its views. Reload the page to try again, if it has any left.",
   };
   document.getElementById("open-error-text").textContent =
     messages[error.kind] ?? "The paste couldn't be opened. Please try again.";
@@ -455,7 +461,21 @@ function setUnlocking(busy) {
   passwordSubmit.querySelector(".unlock-busy").classList.toggle("d-inline-flex", busy);
 }
 
-const WRONG_PASSWORD = "That password didn't work. Check it and try again.";
+// What to say when an unlock fails. Only a refused proof, or (for older
+// pastes) text that won't decrypt, means the password is wrong: retyping it
+// for anything else would use up views.
+function unlockErrorText(error) {
+  if (!(error instanceof OpenError) || error.kind === "wrong-key") {
+    return "That password didn't work. Check it and try again.";
+  }
+  const messages = {
+    "rate-limited": `Too many wrong attempts. Please try again in ${waitText(error.retryAfter ?? 60)}.`,
+    network: "The paste couldn't be fetched. Check your connection and try again.",
+    "cut-off":
+      "The connection dropped while the paste was arriving, which used one of its views. Try again, if it has any left.",
+  };
+  return messages[error.kind] ?? "The paste couldn't be opened. Please try again.";
+}
 
 async function decryptWithPassword() {
   if (unlocking) {
@@ -474,12 +494,7 @@ async function decryptWithPassword() {
       showOpenError(e);
       return;
     }
-    passwordError.textContent =
-      e instanceof OpenError && e.kind === "rate-limited"
-        ? `Too many wrong attempts. Please try again in ${waitText(e.retryAfter ?? 60)}.`
-        : e instanceof OpenError && e.kind === "network"
-          ? "The paste couldn't be fetched. Check your connection and try again."
-          : WRONG_PASSWORD;
+    passwordError.textContent = unlockErrorText(e);
     passwordError.hidden = false;
     passwordInput.select();
     return;
@@ -619,18 +634,27 @@ attachmentButton.addEventListener("click", async () => {
     }
   } catch (e) {
     console.error(e);
-    // On the last view a 404 means the paste has already gone: the server
-    // only keeps the file for an hour after that.
-    setAttachmentBusy(
-      false,
-      e instanceof TooLargeError
-        ? "The attachment is larger than this site allows, so it wasn't saved."
-        : opened.last_view && e.status === 404
-          ? "Download failed: this was the paste's last view, and it has been deleted."
-        : "Download failed. Please try again.",
-    );
+    setAttachmentBusy(false, downloadErrorText(e));
   }
 });
+
+function downloadErrorText(error) {
+  if (error instanceof TooLargeError) {
+    return "The attachment is larger than this site allows, so it wasn't saved.";
+  }
+  // The server only keeps the file for an hour after the last view, and the
+  // ticket from opening the paste (a 403 without it) lasts as long.
+  if (opened.last_view && (error.status === 403 || error.status === 404)) {
+    return "Download failed: this was the paste's last view, and it has been deleted.";
+  }
+  if (error.status === 403) {
+    return "The attachment can only be downloaded for an hour after opening the paste. Reload the page to open it again, which uses another view.";
+  }
+  if (error.status === 404) {
+    return "Download failed: the attachment isn't there. The paste may have been deleted, or its upload was never finished.";
+  }
+  return "Download failed. Please try again.";
+}
 
 // --- Paste details ----------------------------------------------------------
 
