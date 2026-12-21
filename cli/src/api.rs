@@ -99,6 +99,9 @@ impl Api {
             .user_agent(concat!("e2ep/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(20))
             .read_timeout(READ_TIMEOUT)
+            // Shorter than servers keep idle connections (Apache: 5 s), so one
+            // that closed during slow password stretching isn't reused.
+            .pool_idle_timeout(Duration::from_secs(3))
             .build()
             .map_err(|e| Error::Other(format!("can't start the HTTP client: {e}")))?;
         Ok(Api { http, site })
