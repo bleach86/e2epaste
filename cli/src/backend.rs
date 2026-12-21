@@ -230,6 +230,26 @@ mod tests {
         );
     }
 
+    /// The key exchange groups install_tls_provider() names all work with
+    /// this OpenSSL, and are the ones rustls_openssl::default_provider()
+    /// finds by trying each, in its order.
+    #[cfg(feature = "openssl")]
+    #[test]
+    fn tls_groups_are_the_default_providers() {
+        install_tls_provider();
+        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+        for group in &provider.kx_groups {
+            assert!(group.start().is_ok(), "{:?}", group.name());
+        }
+        let names = |groups: &[&dyn rustls::crypto::SupportedKxGroup]| {
+            groups.iter().map(|g| g.name()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(&provider.kx_groups),
+            names(&rustls_openssl::default_provider().kx_groups)
+        );
+    }
+
     /// Wycheproof's AES-GCM tests with a 256-bit key, 96-bit nonce, 128-bit
     /// tag and no additional data, as e2ep uses it; tests/vectors has where
     /// they're from.
@@ -258,6 +278,20 @@ mod tests {
                 "invalid" => assert_eq!(cipher.decrypt(&nonce, &encrypted), None, "{id}"),
                 other => panic!("test {id}: unexpected result {other}"),
             }
+        }
+    }
+
+    /// Shorter than the tag, which the test vectors never are: refused, not
+    /// a panic.
+    #[test]
+    fn aes_gcm_refuses_less_than_a_tag() {
+        let cipher = Aes256Gcm::new(&[7; 32]);
+        let nonce = [1; 12];
+        let encrypted = cipher.encrypt(&nonce, b"");
+        assert_eq!(encrypted.len(), 16);
+        assert_eq!(cipher.decrypt(&nonce, &encrypted), Some(Vec::new()));
+        for len in 0..16 {
+            assert_eq!(cipher.decrypt(&nonce, &encrypted[..len]), None, "{len}");
         }
     }
 }

@@ -158,7 +158,7 @@ impl Api {
                 continue;
             }
             let response = result.map_err(|e| {
-                Error::Network(format!("can't reach {}: {}", self.site, without_url(&e)))
+                Error::Network(format!("can't reach {}: {}", self.site, describe(e)))
             })?;
             // The last chunk ends the upload, so sending it again after its
             // answer got lost is refused: the attachment has arrived.
@@ -342,10 +342,12 @@ enum Refusing {
 }
 
 async fn json<T: serde::de::DeserializeOwned>(response: Response) -> Result<T, Error> {
-    response
-        .json()
-        .await
-        .map_err(|e| Error::Network(format!("the site sent an unexpected answer: {e}")))
+    response.json().await.map_err(|e| {
+        Error::Network(format!(
+            "the site sent an unexpected answer: {}",
+            describe(e)
+        ))
+    })
 }
 
 async fn refusal(response: Response, what: Refusing) -> Error {
@@ -396,13 +398,20 @@ async fn refusal(response: Response, what: Refusing) -> Error {
     }
 }
 
-/// reqwest's errors include the URL; ours already name the site.
-fn without_url(e: &reqwest::Error) -> String {
+/// What went wrong with a request: reqwest's error and what caused it (as in
+/// "error sending request: invalid peer certificate: UnknownIssuer"), which
+/// its message leaves out. Without the URL: ours already name the site.
+pub(crate) fn describe(e: reqwest::Error) -> String {
+    let e = e.without_url();
     let mut message = e.to_string();
-    if let Some(url) = e.url() {
-        message = message
-            .replace(&format!(" ({url})"), "")
-            .replace(url.as_str(), "");
+    let mut cause = std::error::Error::source(&e);
+    while let Some(error) = cause {
+        let text = error.to_string();
+        // Some causes repeat the error they caused.
+        if !message.ends_with(&text) {
+            message = format!("{message}: {text}");
+        }
+        cause = error.source();
     }
     message
 }
@@ -500,6 +509,32 @@ mod tests {
         stretch_password();
         api.limits().await.unwrap();
         assert_eq!(connections.load(Ordering::SeqCst), 2, "a new one after 3 s");
+    }
+
+    /// A network error says what caused it, which reqwest's own message
+    /// ("error decoding response body") doesn't, and leaves out the URL.
+    #[tokio::test]
+    async fn network_errors_give_their_cause() {
+        let (listener, api) = listen();
+        let address = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&stream);
+            // Less than the length it gives, then it hangs up.
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                  Content-Length: 100\r\n\r\n{\"format_version\":",
+            );
+        });
+        let result = api.limits().await;
+        let Err(Error::Network(message)) = result else {
+            panic!("{result:?}");
+        };
+        assert!(
+            message.contains("end of file before message length reached"),
+            "{message}"
+        );
+        assert!(!message.contains(&address), "{message}");
     }
 
     #[tokio::test]
@@ -620,7 +655,15 @@ mod tests {
         async fn trusts_no_others() {
             // Opening isn't retried, so this fails at once.
             let result = tls_site(OTHER_CA).open("abcd1234", None).await;
-            assert!(matches!(result, Err(Error::Network(_))));
+            let Err(Error::Network(message)) = result else {
+                panic!("{:?}", result.err());
+            };
+            // The site once, in our own message.
+            assert!(
+                message.contains("invalid peer certificate: UnknownIssuer"),
+                "{message}"
+            );
+            assert_eq!(message.matches("127.0.0.1").count(), 1, "{message}");
         }
 
         #[test]

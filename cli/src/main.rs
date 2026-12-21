@@ -539,4 +539,14 @@ mod tests {
         use clap::CommandFactory;
         Cli::command().debug_assert();
     }
+
+    #[test]
+    fn mcp_only_with_its_feature() {
+        use clap::CommandFactory;
+        let has_command = Cli::command()
+            .get_subcommands()
+            .any(|c| c.get_name() == "mcp");
+        assert_eq!(has_command, cfg!(feature = "mcp"));
+        assert_eq!(AFTER_HELP.contains("e2ep mcp"), cfg!(feature = "mcp"));
+    }
 }

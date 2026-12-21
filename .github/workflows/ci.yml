@@ -79,6 +79,14 @@ jobs:
         run: npm run test:e2e
         env:
           E2E_ARTIFACTS: ${{ runner.temp }}/e2e-artifacts
+      # The client's suites again, with e2ep's OpenSSL build (and MCP): its
+      # pastes must open in the browser and the browser's with it.
+      - run: cargo build --locked -p e2ep --no-default-features --features openssl,mcp --target-dir target/openssl
+      - name: Client browser tests, OpenSSL build
+        run: node tests/run-e2e.mjs cli && node tests/run-e2e.mjs mcp
+        env:
+          E2EP_BIN: ${{ github.workspace }}/target/openssl/debug/e2ep
+          E2E_ARTIFACTS: ${{ runner.temp }}/e2e-artifacts
       - name: Keep screenshots from a failed run
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
