@@ -95,13 +95,23 @@ pub struct Opened {
 
 impl Api {
     pub fn new(site: Url) -> Result<Api, Error> {
-        let http = reqwest::Client::builder()
+        Api::with_roots(site, system_roots())
+    }
+
+    /// A client that trusts `roots`, or with `None`, what the platform's
+    /// verifier trusts.
+    fn with_roots(site: Url, roots: Option<Vec<reqwest::Certificate>>) -> Result<Api, Error> {
+        let mut builder = reqwest::Client::builder()
             .user_agent(concat!("e2ep/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(20))
             .read_timeout(READ_TIMEOUT)
             // Shorter than servers keep idle connections (Apache: 5 s), so one
             // that closed during slow password stretching isn't reused.
-            .pool_idle_timeout(Duration::from_secs(3))
+            .pool_idle_timeout(Duration::from_secs(3));
+        if let Some(roots) = roots {
+            builder = builder.tls_certs_only(roots);
+        }
+        let http = builder
             .build()
             .map_err(|e| Error::Other(format!("can't start the HTTP client: {e}")))?;
         Ok(Api { http, site })
@@ -148,7 +158,7 @@ impl Api {
                 continue;
             }
             let response = result.map_err(|e| {
-                Error::Network(format!("can't reach {}: {}", self.site, without_url(&e)))
+                Error::Network(format!("can't reach {}: {}", self.site, describe(e)))
             })?;
             // The last chunk ends the upload, so sending it again after its
             // answer got lost is refused: the attachment has arrived.
@@ -267,6 +277,46 @@ impl Api {
     }
 }
 
+/// The certificates in the system's bundle file (e.g.
+/// /etc/ssl/certs/ca-certificates.crt), or `None` to leave them to reqwest's
+/// platform verifier: when SSL_CERT_FILE or SSL_CERT_DIR is set, or there's
+/// no bundle.
+///
+/// The platform verifier reads the bundle and every file in the certificate
+/// directory too, which holds the same certificates again (under their hash
+/// names). Reading the bundle alone saves that: 0.4 s a command on a 70 MHz
+/// computer. A certificate added to the directory but not the bundle (which
+/// update-ca-certificates does both of) needs SSL_CERT_DIR.
+#[cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple")))]
+fn system_roots() -> Option<Vec<reqwest::Certificate>> {
+    if openssl_probe::has_ssl_cert_env_vars() {
+        return None;
+    }
+    let pem = std::fs::read(openssl_probe::probe().cert_file?).ok()?;
+    roots_from_pem(&pem)
+}
+
+/// macOS and Windows: their own certificate stores, through the platform
+/// verifier.
+#[cfg(not(all(unix, not(target_os = "android"), not(target_vendor = "apple"))))]
+fn system_roots() -> Option<Vec<reqwest::Certificate>> {
+    None
+}
+
+/// The certificates in a PEM bundle, or `None` if there are none. Like the
+/// platform verifier, it skips any that can't be used rather than failing,
+/// which reqwest would do for all of them.
+#[cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple")))]
+fn roots_from_pem(pem: &[u8]) -> Option<Vec<reqwest::Certificate>> {
+    use rustls::pki_types::{pem::PemObject, CertificateDer};
+    let roots: Vec<_> = CertificateDer::pem_slice_iter(pem)
+        .filter_map(Result::ok)
+        .filter(|der| rustls::RootCertStore::empty().add(der.clone()).is_ok())
+        .filter_map(|der| reqwest::Certificate::from_der(&der).ok())
+        .collect();
+    (!roots.is_empty()).then_some(roots)
+}
+
 /// How much a request moves, which decides its timeout.
 #[derive(Clone, Copy)]
 enum Size {
@@ -292,10 +342,12 @@ enum Refusing {
 }
 
 async fn json<T: serde::de::DeserializeOwned>(response: Response) -> Result<T, Error> {
-    response
-        .json()
-        .await
-        .map_err(|e| Error::Network(format!("the site sent an unexpected answer: {e}")))
+    response.json().await.map_err(|e| {
+        Error::Network(format!(
+            "the site sent an unexpected answer: {}",
+            describe(e)
+        ))
+    })
 }
 
 async fn refusal(response: Response, what: Refusing) -> Error {
@@ -346,13 +398,20 @@ async fn refusal(response: Response, what: Refusing) -> Error {
     }
 }
 
-/// reqwest's errors include the URL; ours already name the site.
-fn without_url(e: &reqwest::Error) -> String {
+/// What went wrong with a request: reqwest's error and what caused it (as in
+/// "error sending request: invalid peer certificate: UnknownIssuer"), which
+/// its message leaves out. Without the URL: ours already name the site.
+pub(crate) fn describe(e: reqwest::Error) -> String {
+    let e = e.without_url();
     let mut message = e.to_string();
-    if let Some(url) = e.url() {
-        message = message
-            .replace(&format!(" ({url})"), "")
-            .replace(url.as_str(), "");
+    let mut cause = std::error::Error::source(&e);
+    while let Some(error) = cause {
+        let text = error.to_string();
+        // Some causes repeat the error they caused.
+        if !message.ends_with(&text) {
+            message = format!("{message}: {text}");
+        }
+        cause = error.source();
     }
     message
 }
@@ -393,8 +452,7 @@ mod tests {
     /// A port for a site, and a client for it.
     fn listen() -> (TcpListener, Api) {
         // As main() does: reqwest is built without a TLS provider of its own.
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::install_tls_provider();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         (listener, Api::new(url.parse().unwrap()).unwrap())
@@ -406,7 +464,7 @@ mod tests {
         respond(stream, "200 OK", body)
     }
 
-    fn read_request(stream: &TcpStream) -> Option<()> {
+    fn read_request(stream: impl Read) -> Option<()> {
         let mut reader = BufReader::new(stream);
         let mut length = 0;
         loop {
@@ -425,7 +483,7 @@ mod tests {
         reader.read_exact(&mut vec![0; length]).ok()
     }
 
-    fn respond(mut stream: &TcpStream, status: &str, body: &str) -> Option<()> {
+    fn respond(mut stream: impl Write, status: &str, body: &str) -> Option<()> {
         write!(
             stream,
             "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
@@ -451,6 +509,32 @@ mod tests {
         stretch_password();
         api.limits().await.unwrap();
         assert_eq!(connections.load(Ordering::SeqCst), 2, "a new one after 3 s");
+    }
+
+    /// A network error says what caused it, which reqwest's own message
+    /// ("error decoding response body") doesn't, and leaves out the URL.
+    #[tokio::test]
+    async fn network_errors_give_their_cause() {
+        let (listener, api) = listen();
+        let address = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&stream);
+            // Less than the length it gives, then it hangs up.
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                  Content-Length: 100\r\n\r\n{\"format_version\":",
+            );
+        });
+        let result = api.limits().await;
+        let Err(Error::Network(message)) = result else {
+            panic!("{result:?}");
+        };
+        assert!(
+            message.contains("end of file before message length reached"),
+            "{message}"
+        );
+        assert!(!message.contains(&address), "{message}");
     }
 
     #[tokio::test]
@@ -502,6 +586,92 @@ mod tests {
         for (lost, last) in [(0, true), (1, false)] {
             let result = upload_refused_after(lost, last).await;
             assert!(matches!(result, Err(Error::Refused(_))), "{lost} {last}");
+        }
+    }
+
+    /// Reading the system's bundle (`roots_from_pem`), with the certificates
+    /// tests/tls/make.sh makes.
+    #[cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple")))]
+    mod bundle {
+        use super::*;
+        use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+
+        const CA: &[u8] = include_bytes!("../tests/tls/ca.pem");
+        const OTHER_CA: &[u8] = include_bytes!("../tests/tls/other-ca.pem");
+        const SERVER_CERT: &[u8] = include_bytes!("../tests/tls/server.pem");
+        const SERVER_KEY: &[u8] = include_bytes!("../tests/tls/server.key");
+        /// Decodes to three bytes, which aren't a certificate.
+        const NOT_A_CERT: &[u8] = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+
+        /// An HTTPS site on 127.0.0.1 with SERVER_CERT, answering /api/limits.
+        /// Returns a client for it that trusts the certificates in `bundle`.
+        fn tls_site(bundle: &[u8]) -> Api {
+            let (listener, _) = listen();
+            let certs = CertificateDer::pem_slice_iter(SERVER_CERT)
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            let key = PrivateKeyDer::from_pem_slice(SERVER_KEY).unwrap();
+            let config = Arc::new(
+                // The provider listen() installs.
+                rustls::ServerConfig::builder_with_provider(
+                    rustls::crypto::CryptoProvider::get_default()
+                        .unwrap()
+                        .clone(),
+                )
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(certs, key)
+                .unwrap(),
+            );
+            let body = serde_json::json!({
+                "format_version": FORMAT_VERSION,
+                "max_paste_bytes": 1024,
+                "max_paste_label": "1 KB",
+            })
+            .to_string();
+            let url = format!("https://{}/", listener.local_addr().unwrap());
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let connection = rustls::ServerConnection::new(config.clone()).unwrap();
+                    let mut tls = rustls::StreamOwned::new(connection, stream.unwrap());
+                    // A client that doesn't trust the site hangs up in the
+                    // handshake, so there's no request.
+                    if read_request(&mut tls).is_some() {
+                        respond(&mut tls, "200 OK", &body);
+                    }
+                }
+            });
+            Api::with_roots(url.parse().unwrap(), roots_from_pem(bundle)).unwrap()
+        }
+
+        #[tokio::test]
+        async fn trusts_the_bundles_certificates() {
+            let bundle = [OTHER_CA, CA].concat();
+            tls_site(&bundle).limits().await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn trusts_no_others() {
+            // Opening isn't retried, so this fails at once.
+            let result = tls_site(OTHER_CA).open("abcd1234", None).await;
+            let Err(Error::Network(message)) = result else {
+                panic!("{:?}", result.err());
+            };
+            // The site once, in our own message.
+            assert!(
+                message.contains("invalid peer certificate: UnknownIssuer"),
+                "{message}"
+            );
+            assert_eq!(message.matches("127.0.0.1").count(), 1, "{message}");
+        }
+
+        #[test]
+        fn skips_what_it_cant_use() {
+            let bundle = [NOT_A_CERT, CA, b"not PEM at all\n"].concat();
+            assert_eq!(roots_from_pem(&bundle).map(|roots| roots.len()), Some(1));
+            assert!(roots_from_pem(NOT_A_CERT).is_none());
+            assert!(roots_from_pem(b"").is_none());
         }
     }
 }

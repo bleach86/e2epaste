@@ -9,7 +9,7 @@ use base64::Engine;
 use futures_util::StreamExt;
 use url::Url;
 
-use crate::api::{Api, Info, Limits, NewPaste, FORMAT_VERSION};
+use crate::api::{self, Api, Info, Limits, NewPaste, FORMAT_VERSION};
 use crate::crypto::{self, Details, FileDecryptor, Part, Secrets, MAX_TITLE_CHARS};
 use crate::error::Error;
 use crate::link::{DeleteLink, PasteLink};
@@ -476,8 +476,9 @@ async fn download(
             let mut received = 0u64;
             let mut stream = response.bytes_stream();
             while let Some(bytes) = stream.next().await {
-                let bytes =
-                    bytes.map_err(|e| Error::Network(format!("the download failed: {e}")))?;
+                let bytes = bytes.map_err(|e| {
+                    Error::Network(format!("the download failed: {}", api::describe(e)))
+                })?;
                 received += bytes.len() as u64;
                 decryptor.push(&bytes)?;
                 if let Some(total) = total.filter(|t| *t > 0) {
@@ -489,10 +490,9 @@ async fn download(
             }
             decryptor.finish()
         } else {
-            let bytes = response
-                .bytes()
-                .await
-                .map_err(|e| Error::Network(format!("the download failed: {e}")))?;
+            let bytes = response.bytes().await.map_err(|e| {
+                Error::Network(format!("the download failed: {}", api::describe(e)))
+            })?;
             let plain = secrets.decrypt_part(version, Part::File, &bytes, max_bytes)?;
             let mut file = file;
             file.write_all(&plain).map_err(write_error)?;
