@@ -503,7 +503,7 @@ fn soonest(expires: Option<u64>, at: u64) -> u64 {
 }
 
 fn now_millis() -> u64 {
-    chrono::Utc::now().timestamp_millis() as u64
+    jiff::Timestamp::now().as_millisecond() as u64
 }
 
 /// Total size of the attachment files (`*.bin`) in `dir`.
@@ -565,7 +565,7 @@ pub(crate) mod tests {
             iv: vec![1, 2, 3],
             key_fragment: String::new(),
             id: serde_json::from_value(serde_json::Value::String(id.into())).unwrap(),
-            timestamp: chrono::Utc::now().timestamp(),
+            timestamp: jiff::Timestamp::now().as_second(),
             expires,
             views: 0,
             max_views,
@@ -780,7 +780,7 @@ pub(crate) mod tests {
         let dir = temp_dir();
         let db = open(&dir).unwrap();
         let past = now_millis() - 1000;
-        let two_days_ago = chrono::Utc::now().timestamp() - 2 * 24 * 60 * 60;
+        let two_days_ago = jiff::Timestamp::now().as_second() - 2 * 24 * 60 * 60;
 
         // Two with the same expiry time: the old index could only hold one.
         for id in ["oldOne11", "oldTwo22"] {

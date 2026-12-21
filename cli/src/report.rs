@@ -84,10 +84,12 @@ pub fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// RFC 3339, in UTC.
+/// RFC 3339, in UTC, to the second. Empty if it's out of range.
 pub fn iso_time(ms: u64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms as i64)
-        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+    i64::try_from(ms)
+        .ok()
+        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+        .map(|t| format!("{t:.0}"))
         .unwrap_or_default()
 }
 
@@ -122,6 +124,23 @@ pub fn parse_duration(text: &str) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iso_times() {
+        for (ms, expected) in [
+            (0, "1970-01-01T00:00:00Z"),
+            (999, "1970-01-01T00:00:00Z"),
+            (951_782_400_000, "2000-02-29T00:00:00Z"),
+            // Fractions of a second are cut off, not rounded.
+            (1_797_811_199_999, "2026-12-20T23:59:59Z"),
+            (4_102_444_800_000, "2100-01-01T00:00:00Z"),
+            (253_402_128_000_000, "9999-12-30T00:00:00Z"),
+            // Out of range: servers aren't trusted to send sensible times.
+            (i64::MAX as u64, ""),
+        ] {
+            assert_eq!(iso_time(ms), expected, "{ms}");
+        }
+    }
 
     #[test]
     fn durations() {

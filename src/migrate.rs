@@ -137,7 +137,7 @@ fn backup_path(sled_dir: &Path) -> PathBuf {
     if !backup.exists() {
         return backup;
     }
-    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let stamp = jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S");
     sled_dir.with_file_name(format!("paste_db.sled-backup-{stamp}"))
 }
 

@@ -186,7 +186,7 @@ pub fn delete_page(db: &State<Arc<PasteDB>>, id: PasteId<'_>) -> Template {
             page: crate::DELETE_PAGE,
             paste_id: id.to_string(),
             site_stats: db.get_site_stats(),
-            year: chrono::Datelike::year(&chrono::Utc::now()),
+            year: crate::current_year(),
         },
     )
 }
