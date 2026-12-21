@@ -1,6 +1,6 @@
 [package]
 name = "e2ep"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 description = "Command-line client for e2ePaste: end-to-end encrypted pastes, encrypted on your machine"
 license = "MIT"
@@ -32,7 +32,7 @@ reqwest = { version = "0.13.5", default-features = false, features = [
     "rustls-no-provider",
 ] }
 # Its default features, minus chrono (unmaintained, RUSTSEC-2026-0543).
-rmcp = { version = "3.13.0", default-features = false, features = [
+rmcp = { version = "3.16.0", default-features = false, features = [
     "base64",
     "macros",
     "server",
