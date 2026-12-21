@@ -15,7 +15,7 @@ pub fn created(created: &CreatedPaste) -> Value {
         "url": created.url,
         "delete_url": created.delete_url,
         "id": created.id,
-        "expires_at": iso_time(now_ms() + created.expires_in * 1000),
+        "expires_at": iso_time(created.expires_at),
         "max_views": created.max_views,
         "delete_after_open_seconds": created.delete_after_open,
         "password": created.password,

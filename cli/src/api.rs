@@ -14,11 +14,11 @@ pub const FORMAT_VERSION: u32 = e2epaste_format::FORMAT_VERSION;
 
 /// The whole of a small JSON request, body included.
 const TIMEOUT: Duration = Duration::from_secs(60);
-/// For a request that moves an attachment (a 1 MiB chunk up, or the whole
-/// file down), which can take longer than that on a slow connection: a
-/// limit on each wait for the connection instead, so only a stalled
-/// transfer gives up. For an upload the one wait is for the answer, which
-/// comes after the whole chunk is sent, so this allows for a slow one.
+/// For a request that moves a paste's text or attachment (a 1 MiB chunk up,
+/// or the whole file down), which can take longer than that on a slow
+/// connection: a limit on each wait for the connection instead, so only a
+/// stalled transfer gives up. For an upload the one wait is for the answer,
+/// which comes after everything is sent, so this allows for a slow one.
 const READ_TIMEOUT: Duration = Duration::from_secs(180);
 const TRIES: u32 = 4;
 
@@ -121,7 +121,8 @@ impl Api {
     /// a second view used, or "not found"). Refusals are returned as errors.
     ///
     /// `size` says how long the request may take: a small JSON call has a
-    /// limit on the whole thing, an attachment transfer only on each wait.
+    /// limit on the whole thing, a paste's text or attachment only on each
+    /// wait.
     async fn send(
         &self,
         what: Refusing,
@@ -149,7 +150,12 @@ impl Api {
             let response = result.map_err(|e| {
                 Error::Network(format!("can't reach {}: {}", self.site, without_url(&e)))
             })?;
-            if response.status().is_success() {
+            // The last chunk ends the upload, so sending it again after its
+            // answer got lost is refused: the attachment has arrived.
+            let already_uploaded = attempt > 1
+                && matches!(what, Refusing::Attachment { last: true })
+                && response.status() == StatusCode::FORBIDDEN;
+            if response.status().is_success() || already_uploaded {
                 return Ok(response);
             }
             return Err(refusal(response, what).await);
@@ -181,7 +187,7 @@ impl Api {
 
     pub async fn create(&self, paste: &NewPaste) -> Result<Created, Error> {
         let response = self
-            .send(Refusing::Paste, Size::Small, false, || {
+            .send(Refusing::Paste, Size::Large, false, || {
                 self.http.post(self.url("api/submit_paste")).json(paste)
             })
             .await?;
@@ -197,7 +203,7 @@ impl Api {
         chunk: Vec<u8>,
     ) -> Result<(), Error> {
         let url = self.url(&format!("api/upload-attachment/{id}/{index}?last={last}"));
-        self.send(Refusing::Attachment, Size::Large, true, || {
+        self.send(Refusing::Attachment { last }, Size::Large, true, || {
             self.http
                 .post(url.clone())
                 .header("Content-Type", "application/octet-stream")
@@ -220,7 +226,7 @@ impl Api {
     pub async fn open(&self, id: &str, proof: Option<&str>) -> Result<Opened, Error> {
         let body = serde_json::json!({ "proof": proof });
         let response = self
-            .send(Refusing::Open, Size::Small, false, || {
+            .send(Refusing::Open, Size::Large, false, || {
                 self.http
                     .post(self.url(&format!("api/open/{id}")))
                     .json(&body)
@@ -254,8 +260,9 @@ impl Api {
 enum Size {
     /// A JSON call: all of it within `TIMEOUT`.
     Small,
-    /// An attachment chunk or download: no limit on the whole, only
-    /// `READ_TIMEOUT` on each wait.
+    /// A paste's text, an attachment chunk or a download: no limit on the
+    /// whole, only `READ_TIMEOUT` on each wait. Giving up on one can lose a
+    /// paste: opening it may have used its last view.
     Large,
 }
 
@@ -264,7 +271,10 @@ enum Size {
 enum Refusing {
     Site,
     Paste,
-    Attachment,
+    Attachment {
+        /// Whether it's the last chunk.
+        last: bool,
+    },
     Open,
     Delete,
 }
@@ -292,7 +302,7 @@ async fn refusal(response: Response, what: Refusing) -> Error {
                 "the link or the password is wrong (the server checked the access proof)".into(),
             ),
             Refusing::Delete => Error::WrongKey("the delete link isn't valid".into()),
-            Refusing::Attachment => {
+            Refusing::Attachment { .. } => {
                 Error::Refused("the upload is no longer allowed (it's complete or expired)".into())
             }
             _ => Error::Refused("forbidden".into()),
@@ -303,7 +313,7 @@ async fn refusal(response: Response, what: Refusing) -> Error {
             retry_after: body["retry_after"].as_u64().or(retry_header).unwrap_or(60),
         },
         StatusCode::PAYLOAD_TOO_LARGE => Error::Refused(match what {
-            Refusing::Attachment => "the attachment is larger than the site allows".into(),
+            Refusing::Attachment { .. } => "the attachment is larger than the site allows".into(),
             _ => "it's larger than the site allows".into(),
         }),
         StatusCode::INSUFFICIENT_STORAGE => Error::Refused(
@@ -354,8 +364,7 @@ mod tests {
             "id": "abcd1234",
         })
         .to_string();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let (listener, api) = listen();
         let connections = Arc::new(AtomicUsize::new(0));
         let count = connections.clone();
         std::thread::spawn(move || {
@@ -366,15 +375,26 @@ mod tests {
                 std::thread::spawn(move || while answer(&stream, &body).is_some() {});
             }
         });
+        (api, connections)
+    }
 
+    /// A port for a site, and a client for it.
+    fn listen() -> (TcpListener, Api) {
         // As main() does: reqwest is built without a TLS provider of its own.
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
-        (Api::new(url.parse().unwrap()).unwrap(), connections)
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        (listener, Api::new(url.parse().unwrap()).unwrap())
     }
 
     /// Reads one request and answers it. `None` once there isn't another.
-    fn answer(mut stream: &TcpStream, body: &str) -> Option<()> {
+    fn answer(stream: &TcpStream, body: &str) -> Option<()> {
+        read_request(stream)?;
+        respond(stream, "200 OK", body)
+    }
+
+    fn read_request(stream: &TcpStream) -> Option<()> {
         let mut reader = BufReader::new(stream);
         let mut length = 0;
         loop {
@@ -390,10 +410,13 @@ mod tests {
                 length = value.trim().parse().ok()?;
             }
         }
-        reader.read_exact(&mut vec![0; length]).ok()?;
+        reader.read_exact(&mut vec![0; length]).ok()
+    }
+
+    fn respond(mut stream: &TcpStream, status: &str, body: &str) -> Option<()> {
         write!(
             stream,
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         )
         .ok()
@@ -441,5 +464,32 @@ mod tests {
         // Creating isn't retried, so it fails if it's sent on the connection
         // the site closed.
         api.create(&paste).await.unwrap();
+    }
+
+    /// Uploads a chunk to a site that loses its first `lost` answers and then
+    /// says 403, as it does once an upload is complete.
+    async fn upload_refused_after(lost: usize, last: bool) -> Result<(), Error> {
+        let (listener, api) = listen();
+        std::thread::spawn(move || {
+            for (n, stream) in listener.incoming().enumerate() {
+                let stream = stream.unwrap();
+                read_request(&stream).unwrap();
+                if n >= lost {
+                    respond(&stream, "403 Forbidden", "{}").unwrap();
+                }
+            }
+        });
+        api.upload_chunk("abcd1234", "token", 0, last, vec![0; 100])
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_lost_answer_to_the_last_chunk_isnt_a_failure() {
+        upload_refused_after(1, true).await.unwrap();
+        // Refused straight away, or not the last: those are.
+        for (lost, last) in [(0, true), (1, false)] {
+            let result = upload_refused_after(lost, last).await;
+            assert!(matches!(result, Err(Error::Refused(_))), "{lost} {last}");
+        }
     }
 }

@@ -13,6 +13,7 @@ use crate::api::{Api, Info, Limits, NewPaste, FORMAT_VERSION};
 use crate::crypto::{self, Details, FileDecryptor, Part, Secrets, MAX_TITLE_CHARS};
 use crate::error::Error;
 use crate::link::{DeleteLink, PasteLink};
+use crate::report;
 
 /// Progress messages ("Uploading... 40%"), for showing on stderr.
 pub type Progress<'a> = &'a (dyn Fn(&str) + Sync);
@@ -56,7 +57,8 @@ pub struct CreatedPaste {
     pub id: String,
     pub url: String,
     pub delete_url: String,
-    pub expires_in: u64,
+    /// Milliseconds since the epoch.
+    pub expires_at: u64,
     pub max_views: Option<u64>,
     pub delete_after_open: Option<u64>,
     pub password: bool,
@@ -113,7 +115,7 @@ pub async fn create(options: CreateOptions, progress: Progress<'_>) -> Result<Cr
     let iv: [u8; crypto::IV_BYTES] = rand::random();
     let password = options.password.as_deref();
     let link_secret = crypto::new_link_secret(password.is_some());
-    let secrets = crypto::derive_secrets(&link_secret, &iv, password)?;
+    let secrets = derive_secrets(&link_secret, &iv, password).await?;
 
     let title: String = options.title.chars().take(MAX_TITLE_CHARS).collect();
     let details = Details {
@@ -146,6 +148,8 @@ pub async fn create(options: CreateOptions, progress: Progress<'_>) -> Result<Cr
         access_hash: crypto::access_hash(&secrets.access_proof),
     };
     let created = api.create(&paste).await?;
+    // From now, not from after a slow upload.
+    let expires_at = report::now_ms() + options.expires_in * 1000;
     let delete_token = created
         .delete_token
         .ok_or_else(|| Error::Network("the site didn't send a delete token".into()))?;
@@ -163,12 +167,30 @@ pub async fn create(options: CreateOptions, progress: Progress<'_>) -> Result<Cr
         url: format!("{site}s/{}#{link_secret}", created.id),
         delete_url: format!("{site}delete/{}#{delete_token}", created.id),
         id: created.id,
-        expires_in: options.expires_in,
+        expires_at,
         max_views: options.max_views,
         delete_after_open: options.delete_after_open,
         password: password.is_some(),
         attachment: attachment.map(|(_, name, size)| (name, size)),
     })
+}
+
+/// `crypto::derive_secrets` on another thread: stretching a password takes
+/// over a minute on a very slow computer. On this one it would hold up
+/// everything else, such as an MCP call that's waiting for an answer, whose
+/// timeout would then pass even if the answer had come.
+async fn derive_secrets(
+    link_secret: &str,
+    iv: &[u8],
+    password: Option<&str>,
+) -> Result<Secrets, Error> {
+    let (link_secret, iv) = (link_secret.to_string(), iv.to_vec());
+    let password = password.map(str::to_string);
+    tokio::task::spawn_blocking(move || {
+        crypto::derive_secrets(&link_secret, &iv, password.as_deref())
+    })
+    .await
+    .map_err(|e| Error::Other(format!("key derivation failed: {e}")))?
 }
 
 /// Encrypts and uploads the attachment a chunk at a time.
@@ -265,7 +287,7 @@ pub async fn get(options: GetOptions, progress: Progress<'_>) -> Result<GotPaste
         }
     }
     let password = options.password.as_deref().filter(|_| needs_password);
-    let secrets = crypto::derive_secrets(&link.secret, &info.iv, password)?;
+    let secrets = derive_secrets(&link.secret, &info.iv, password).await?;
     // The site's limits bound what the parts may decompress to: the server
     // only checked their encrypted sizes. Fetched before opening, so a site
     // that can't say uses no view.
@@ -583,6 +605,17 @@ pub async fn limits(site: Url) -> Result<Limits, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stretching_a_password_doesnt_hold_up_the_rest() {
+        let secret = crypto::new_link_secret(true);
+        let stretching =
+            tokio::spawn(async move { derive_secrets(&secret, &[0; 12], Some("password")).await });
+        // On this (the only) thread, the timer couldn't fire until it's done.
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        assert!(!stretching.is_finished());
+        stretching.await.unwrap().unwrap();
+    }
 
     #[test]
     fn file_names_stay_in_the_directory() {
