@@ -14,21 +14,28 @@ name = "e2ep"
 path = "src/main.rs"
 
 [features]
-default = ["mcp"]
+default = ["mcp", "rust-crypto"]
 # `e2ep mcp`, the MCP server for AI agents.
 mcp = ["dep:rmcp", "dep:schemars"]
+# The crypto from RustCrypto and ring: no system libraries, so the release
+# builds can be static. One of this and openssl is needed (src/backend.rs).
+rust-crypto = ["dep:aes-gcm", "dep:hkdf", "dep:pbkdf2", "dep:sha2", "rustls/ring"]
+# The crypto from the system's OpenSSL (3.0 or later), for its speed on CPUs
+# ring and RustCrypto have no fast code for. Build with --no-default-features.
+openssl = ["dep:openssl", "dep:rustls-openssl"]
 
 [dependencies]
-aes-gcm = "0.11.1"
+aes-gcm = { version = "0.11.1", optional = true }
 base64 = "0.23.1"
 clap = { version = "4.6.7", features = ["derive", "env"] }
 e2epaste-format = { path = "../crates/e2epaste-format" }
 flate2 = "1.1.10"
 futures-util = "0.3.34"
 hex = "0.4.3"
-hkdf = "0.13.0"
+hkdf = { version = "0.13.0", optional = true }
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
-pbkdf2 = "0.13.0"
+openssl = { version = "0.10.83", optional = true }
+pbkdf2 = { version = "0.13.0", optional = true }
 rand = "0.10.3"
 reqwest = { version = "0.13.5", default-features = false, features = [
     "json",
@@ -44,14 +51,14 @@ rmcp = { version = "3.16.0", optional = true, default-features = false, features
     "transport-io",
 ] }
 rustls = { version = "0.23.46", default-features = false, features = [
-    "ring",
     "std",
     "tls12",
 ] }
+rustls-openssl = { version = "0.4.2", optional = true }
 schemars = { version = "1.2.3", optional = true }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-sha2 = "0.11.1"
+sha2 = { version = "0.11.1", optional = true }
 tokio = { version = "1.54.1", features = [
     "rt-multi-thread",
     "macros",

@@ -17,7 +17,9 @@ Download a build for Linux, macOS or Windows from the
 cargo install --git https://github.com/bleach86/e2epaste e2ep
 ```
 
-`e2ep mcp` (below) is the `mcp` feature, on by default; add `--no-default-features` to build without it.
+Two features are on by default: `mcp`, for `e2ep mcp` (below), and `rust-crypto`, its crypto from
+RustCrypto and ring. With `--no-default-features`, add `--features rust-crypto` to leave MCP out, or
+`--features openssl` to use the system's OpenSSL (3.0 or later) instead, which is faster on some CPUs.
 
 New pastes go to [e2epaste.xyz](https://e2epaste.xyz) unless you name another site running e2ePaste
 (paste format 4 or later; `e2ep limits` says if it can't use one).

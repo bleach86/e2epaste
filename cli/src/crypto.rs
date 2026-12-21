@@ -5,18 +5,14 @@
 
 use std::io::{Read, Write};
 
-use aes_gcm::aead::{Aead, KeyInit};
-use aes_gcm::{Aes256Gcm, Nonce};
+use crate::backend::{hkdf_sha256, pbkdf2_sha256, sha256, Aes256Gcm};
+use crate::error::Error;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use e2epaste_format as format;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
-use hkdf::Hkdf;
-use sha2::{Digest, Sha256};
-
-use crate::error::Error;
 
 const PBKDF2_ROUNDS: u32 = 600_000;
 const INFO_KEY: &[u8] = b"e2epaste-v3";
@@ -141,40 +137,29 @@ pub fn derive_secrets(
         .map_err(|_| Error::Unsupported("the paste's IV isn't 12 bytes".into()))?;
     let mut ikm = secret.to_vec();
     if let Some(password) = password {
-        let mut stretched = [0u8; 32];
-        pbkdf2::pbkdf2_hmac::<Sha256>(password.as_bytes(), iv, PBKDF2_ROUNDS, &mut stretched);
-        ikm.extend_from_slice(&stretched);
+        ikm.extend_from_slice(&pbkdf2_sha256(password.as_bytes(), iv, PBKDF2_ROUNDS));
     }
     let (key_info, proof_info) = if password.is_some() {
         (INFO_PASSWORD_KEY, INFO_PASSWORD_PROOF)
     } else {
         (INFO_KEY, INFO_PROOF)
     };
-    let hkdf = Hkdf::<Sha256>::new(Some(iv), &ikm);
-    let mut key = [0u8; 32];
-    let mut proof = [0u8; 32];
-    hkdf.expand(key_info, &mut key)
-        .and_then(|_| hkdf.expand(proof_info, &mut proof))
-        .map_err(|_| Error::Other("key derivation failed".into()))?;
     Ok(Secrets {
-        cipher: Aes256Gcm::new_from_slice(&key).expect("a 32-byte key"),
+        cipher: Aes256Gcm::new(&hkdf_sha256(iv, &ikm, key_info)),
         base_iv,
-        access_proof: hex::encode(proof),
+        access_proof: hex::encode(hkdf_sha256(iv, &ikm, proof_info)),
     })
 }
 
 /// What the server stores in place of the access proof.
 pub fn access_hash(access_proof_hex: &str) -> String {
     let bytes = hex::decode(access_proof_hex).unwrap_or_default();
-    hex::encode(Sha256::digest(bytes))
+    hex::encode(sha256(&[&bytes[..]]))
 }
 
 /// A separate IV for each part: SHA-256(base IV || label), first 12 bytes.
 fn derive_iv(base_iv: &[u8; IV_BYTES], label: &str) -> [u8; IV_BYTES] {
-    let mut hasher = Sha256::new();
-    hasher.update(base_iv);
-    hasher.update(label.as_bytes());
-    hasher.finalize()[..IV_BYTES]
+    sha256(&[&base_iv[..], label.as_bytes()])[..IV_BYTES]
         .try_into()
         .expect("12 of 32 bytes")
 }
@@ -188,15 +173,13 @@ impl Secrets {
     }
 
     fn encrypt_raw(&self, iv: &[u8; IV_BYTES], plain: &[u8]) -> Vec<u8> {
-        self.cipher
-            .encrypt(&Nonce::from(*iv), plain)
-            .expect("AES-GCM encryption doesn't fail")
+        self.cipher.encrypt(iv, plain)
     }
 
     fn decrypt_raw(&self, iv: &[u8; IV_BYTES], encrypted: &[u8]) -> Result<Vec<u8>, Error> {
         self.cipher
-            .decrypt(&Nonce::from(*iv), encrypted)
-            .map_err(|_| Error::WrongKey("the paste doesn't decrypt with this link".into()))
+            .decrypt(iv, encrypted)
+            .ok_or_else(|| Error::WrongKey("the paste doesn't decrypt with this link".into()))
     }
 
     /// v4: a part deflated, length-prefixed, padded and encrypted.

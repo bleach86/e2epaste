@@ -43,9 +43,12 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
-      # e2ep without its optional parts (the MCP server).
-      - run: cargo clippy --locked -p e2ep --no-default-features --all-targets -- -D warnings
-      - run: cargo test --locked -p e2ep --no-default-features
+      # e2ep without the MCP server, and with OpenSSL for its crypto (the
+      # runner image has OpenSSL's headers).
+      - run: cargo clippy --locked -p e2ep --no-default-features --features rust-crypto --all-targets -- -D warnings
+      - run: cargo test --locked -p e2ep --no-default-features --features rust-crypto
+      - run: cargo clippy --locked -p e2ep --no-default-features --features openssl --all-targets -- -D warnings
+      - run: cargo test --locked -p e2ep --no-default-features --features openssl
 
   browser:
     name: JavaScript and browser tests

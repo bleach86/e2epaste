@@ -443,8 +443,7 @@ mod tests {
     /// A port for a site, and a client for it.
     fn listen() -> (TcpListener, Api) {
         // As main() does: reqwest is built without a TLS provider of its own.
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::install_tls_provider();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         (listener, Api::new(url.parse().unwrap()).unwrap())
