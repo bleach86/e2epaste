@@ -31,7 +31,7 @@ use serde::Serialize;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::prelude::*;
+use jiff::{tz::TimeZone, Timestamp};
 
 use api::{ApiError, ClientIp};
 use config::{AppConfig, MIB};
@@ -108,10 +108,10 @@ async fn upload(
     raw_paste: Json<IncomingPaste>,
 ) -> Result<Json<IncomingPasteRes>, ApiError> {
     let paste: IncomingPaste = raw_paste.into_inner();
-    let now: DateTime<Utc> = Utc::now();
+    let now = Timestamp::now();
     let limits = config.paste_limits();
     let expires = paste
-        .check(now.timestamp_millis() as u64, &limits)
+        .check(now.as_millisecond() as u64, &limits)
         .map_err(ApiError::Invalid)?;
 
     // The attachment's size is checked and charged now, so a paste is never
@@ -136,7 +136,7 @@ async fn upload(
         iv: paste.iv,
         key_fragment: paste.key_fragment,
         id: PasteId::new(ID_LENGTH),
-        timestamp: now.timestamp(),
+        timestamp: now.as_second(),
         expires: Some(expires),
         views: 0,
         max_views: paste.max_views,
@@ -202,7 +202,7 @@ async fn filter_bots(id: PasteId<'_>, db: &State<Arc<PasteDB>>) -> Template {
     let site_stats: paste_db::SiteStats = db.get_site_stats();
     Template::render(
         "bot_filter.html",
-        context! {page: PASTE_PAGE, paste_id: id.to_string(), site_stats, year: Utc::now().year()},
+        context! {page: PASTE_PAGE, paste_id: id.to_string(), site_stats, year: current_year()},
     )
 }
 
@@ -325,12 +325,11 @@ async fn upload_attachment(
 async fn retrieve(db: &State<Arc<PasteDB>>, id: PasteId<'_>) -> (Status, Template) {
     let id = id.to_string();
     let site_stats: paste_db::SiteStats = db.get_site_stats();
-    let now: DateTime<Utc> = chrono::Utc::now();
 
     let paste_data: PasteData = match db.get_paste(&id) {
         Some(paste_data) => paste_data,
         None => {
-            return paste_not_found(site_stats, now.year());
+            return paste_not_found(site_stats);
         }
     };
 
@@ -338,13 +337,13 @@ async fn retrieve(db: &State<Arc<PasteDB>>, id: PasteId<'_>) -> (Status, Templat
         if let Err(e) = db.delete_paste(&id).await {
             eprintln!("Error deleting paste: {e}");
         }
-        return paste_not_found(site_stats, now.year());
+        return paste_not_found(site_stats);
     }
     // A used-up paste with an attachment is kept for a while so its last
     // viewer can download the file (see PasteDB::open_paste). Loading the
     // page mustn't delete it: that only needs the paste's ID.
     if paste_data.used_up() {
-        return paste_not_found(site_stats, now.year());
+        return paste_not_found(site_stats);
     }
 
     let site_stats: paste_db::SiteStats = db.get_site_stats();
@@ -359,17 +358,22 @@ async fn retrieve(db: &State<Arc<PasteDB>>, id: PasteId<'_>) -> (Status, Templat
             // /api/open/ with proof that it has the full link.
             paste: access::PastePublic::new(&paste_data),
             site_stats,
-            year: now.year(),
+            year: current_year(),
             formatted_lang,
         },
     );
     (Status::Ok, template)
 }
 
-fn paste_not_found(site_stats: paste_db::SiteStats, year: i32) -> (Status, Template) {
+/// The year in UTC, for the footer.
+fn current_year() -> i16 {
+    Timestamp::now().to_zoned_datetime(TimeZone::UTC).year()
+}
+
+fn paste_not_found(site_stats: paste_db::SiteStats) -> (Status, Template) {
     let template = Template::render(
         "paste_not_found.html",
-        context! {page: NOT_FOUND_PAGE, site_stats, year},
+        context! {page: NOT_FOUND_PAGE, site_stats, year: current_year()},
     );
     (Status::NotFound, template)
 }
@@ -379,7 +383,7 @@ fn faq(db: &State<Arc<PasteDB>>) -> Template {
     let site_stats: paste_db::SiteStats = db.get_site_stats();
     Template::render(
         "faq.html",
-        context! {page: FAQ_PAGE, site_stats, year: Utc::now().year()},
+        context! {page: FAQ_PAGE, site_stats, year: current_year()},
     )
 }
 
@@ -387,7 +391,7 @@ fn faq(db: &State<Arc<PasteDB>>) -> Template {
 fn credits(db: &State<Arc<PasteDB>>) -> Template {
     Template::render(
         "credits.html",
-        context! {page: CREDITS_PAGE, site_stats: db.get_site_stats(), year: Utc::now().year()},
+        context! {page: CREDITS_PAGE, site_stats: db.get_site_stats(), year: current_year()},
     )
 }
 
@@ -421,7 +425,7 @@ fn tool_hub(db: &State<Arc<PasteDB>>, group: tools::ToolGroup) -> Template {
             hub,
             listings,
             site_stats: db.get_site_stats(),
-            year: Utc::now().year(),
+            year: current_year(),
         },
     )
 }
@@ -439,7 +443,7 @@ fn tool_page(db: &State<Arc<PasteDB>>, slug: &str) -> Option<Template> {
             hub: tools::hub(tool.group),
             listings: tools::listings(),
             site_stats: db.get_site_stats(),
-            year: Utc::now().year(),
+            year: current_year(),
         },
     ))
 }
@@ -450,7 +454,7 @@ fn index(db: &State<Arc<PasteDB>>) -> Template {
     let languages: Vec<(&str, &str)> = get_languages();
     Template::render(
         "index.html",
-        context! {page: INDEX_PAGE, site_stats, languages, year: Utc::now().year()},
+        context! {page: INDEX_PAGE, site_stats, languages, year: current_year()},
     )
 }
 
