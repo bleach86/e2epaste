@@ -480,7 +480,9 @@ async function uploadFile(file, key, iv, id, token) {
         await new Promise((r) => setTimeout(r, 1000 * attempt));
         continue;
       }
-      if (response.ok) {
+      // The last chunk ends the upload, so sending it again after its answer
+      // got lost is refused: the attachment has arrived.
+      if (response.ok || (last && attempt > 1 && response.status === 403)) {
         break;
       }
       if (response.status < 500 || attempt >= UPLOAD_TRIES) {

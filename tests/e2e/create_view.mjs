@@ -158,6 +158,34 @@ check("view: Ctrl+A still works in inputs", true);
   await f.close();
 }
 
+// ------------------------------------------- an upload that seems to fail
+{
+  const upload = async (answer) => {
+    const p = await newPage();
+    await p.goto(BASE + "/", { waitUntil: "networkidle0" });
+    await p.evaluate((answer) => {
+      const real = window.fetch;
+      window.fetch = async (url, options) => {
+        if (!String(url).includes("last=true")) return real(url, options);
+        window.fetch = real;
+        if (answer === "refused") return new Response("", { status: 403 });
+        // The server gets the chunk, but its answer never arrives.
+        await real(url, options);
+        throw new TypeError("network error");
+      };
+    }, answer);
+    await (await p.$("#fileInput")).uploadFile(uploadPath);
+    await p.waitForFunction(() => !document.getElementById("attachment").hidden);
+    await p.click("#submit-paste");
+    await p.waitForSelector("#url-modal.show", { timeout: 15000 });
+    const failed = await p.$eval("#upload-failed", (e) => !e.hidden);
+    await p.close();
+    return failed;
+  };
+  check("upload: a lost answer to the last chunk isn't a failure", !(await upload("lost")));
+  check("upload: a refused last chunk is one", await upload("refused"));
+}
+
 // ---------------------------------------------------------- drag and drop
 {
   const d = await newPage();
