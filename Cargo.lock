@@ -502,6 +502,7 @@ dependencies = [
  "hex",
  "hkdf",
  "jiff",
+ "openssl-probe",
  "pbkdf2",
  "rand",
  "reqwest",
