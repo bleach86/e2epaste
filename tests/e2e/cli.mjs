@@ -4,6 +4,7 @@
 // make a v3 paste (E2EPASTE_TEST_LEGACY_PASTES) to check those still open.
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import * as C from "../../js/crypto.mjs";
@@ -81,6 +82,40 @@ const errors = [];
   check("create: the delete link goes to stderr", /Delete link .*\/delete\//.test(plain.stderr));
 }
 
+// --------------------------------------------- an attachment that won't upload
+{
+  // The site, except that it refuses attachments once the paste is created.
+  const site = http.createServer(async (req, res) => {
+    if (req.url.startsWith("/api/upload-attachment/")) {
+      req.resume();
+      res.writeHead(403).end();
+      return;
+    }
+    const body = req.method === "POST" ? Buffer.concat(await req.toArray()) : undefined;
+    const answer = await fetch(BASE + req.url, { method: req.method, body, headers: { "Content-Type": "application/json" } });
+    res.writeHead(answer.status, { "Content-Type": "application/json" }).end(await answer.text());
+  });
+  await new Promise((listening) => site.listen(0, "127.0.0.1", listening));
+  const env = { E2EPASTE_SERVER: `http://127.0.0.1:${site.address().port}` };
+  const filePath = path.join(work, "refused.bin");
+  fs.writeFileSync(filePath, random(1000));
+
+  const r = await e2ep(["--json", "--attach", filePath], { input: "the text", env });
+  check("upload refused: exit 7, with the links and what went wrong",
+    r.code === 7 && /\/s\//.test(r.json?.url) && /\/delete\//.test(r.json?.delete_url) && r.json.attachment?.error_code === "refused" && r.json.attachment.name === "refused.bin",
+    r.code + " " + r.stdout + r.stderr);
+  const got = await e2ep(["get", local(r.json.url), "--json", "--no-attachment"]);
+  check("upload refused: the paste opens with its text", got.json?.text === "the text", got.stdout + got.stderr);
+  const deleted = await e2ep(["delete", local(r.json.delete_url), "--json"]);
+  check("upload refused: its delete link works", deleted.json?.deleted === true, deleted.stdout + deleted.stderr);
+
+  const plain = await e2ep(["--quiet", "--attach", filePath], { input: "the text", env });
+  check("upload refused: stdout is only the link, the rest is on stderr even with --quiet",
+    plain.code === 7 && /^http:\/\/\S+\/s\/\S+\n$/.test(plain.stdout) && /wasn't uploaded/.test(plain.stderr) && /\/delete\//.test(plain.stderr),
+    plain.code + " " + plain.stdout + plain.stderr);
+  site.close();
+}
+
 // ------------------------------------------------------- browser -> e2ep
 {
   const fileBytes = random(1048576 + 5000);
@@ -141,6 +176,37 @@ const errors = [];
   check("burn: the one view, marked as the last", first.code === 0 && first.json.text === "once" && first.json.last_view === true && first.json.views_left === 0);
   const gone = await e2ep(["get", burn.json.url, "--json"]);
   check("burn: then exit 3, not_found", gone.code === 3 && gone.json?.error === "not_found", gone.stdout);
+
+  // The connection drops halfway through the attachment, on the last view.
+  let ticket = null;
+  const requests = [];
+  const site = http.createServer(async (req, res) => {
+    requests.push(`${req.method} ${req.url.split("/")[2]}`);
+    ticket = req.headers["x-download-ticket"] ?? ticket;
+    const body = req.method === "POST" ? Buffer.concat(await req.toArray()) : undefined;
+    const headers = { "Content-Type": "application/json", ...(ticket && { "X-Download-Ticket": ticket }) };
+    const answer = await fetch(BASE + req.url, { method: req.method, body, headers });
+    const bytes = Buffer.from(await answer.arrayBuffer());
+    res.writeHead(answer.status, bytes.length ? { "Content-Length": bytes.length } : {});
+    if (requests.filter((r) => r === "GET download-attachment").length === 1 && req.url.includes("download-attachment")) {
+      res.write(bytes.subarray(0, bytes.length / 2), () => res.destroy());
+    } else {
+      res.end(bytes);
+    }
+  });
+  await new Promise((listening) => site.listen(0, "127.0.0.1", listening));
+  const fileBytes = random(2 * 1048576);
+  const filePath = path.join(work, "burned.bin");
+  fs.writeFileSync(filePath, fileBytes);
+  const withFile = await e2ep(["--json", "--burn", "--attach", filePath], { input: "once" });
+  const dir = fs.mkdtempSync(path.join(work, "out-"));
+  const flaky = withFile.json.url.replace(/^https?:\/\/[^/]+/, `http://127.0.0.1:${site.address().port}`);
+  const got = await e2ep(["get", flaky, "--json", "--attachment-dir", dir]);
+  check("burn: a download that breaks off is started again", got.code === 0 && sameFile(path.join(dir, "burned.bin"), fileBytes) && fs.readdirSync(dir).length === 1,
+    got.stdout + got.stderr + requests);
+  const left = await fetch(`${BASE}/api/download-attachment/${withFile.json.id}`, { headers: { "X-Download-Ticket": ticket } });
+  check("burn: then the site is told, and deletes the file", requests.at(-1) === "POST attachment-saved" && left.status === 404, `${requests} ${left.status}`);
+  site.close();
 
   const timed = await e2ep(["--json", "--delete-after-open", "10m"], { input: "timed" });
   check("timer: create reports it", timed.json.delete_after_open_seconds === 600);

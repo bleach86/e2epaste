@@ -100,7 +100,9 @@ What the model can do is limited on purpose:
   saves them under their own name, stripped of any directories, control and invisible formatting
   characters, and never overwrites a file. If the attachment can't be saved once the paste is open
   (the view is used by then), `get` still prints the text, says what went wrong on stderr and in
-  `"attachment": {"error": …}` with `--json`, and exits with that error's code rather than 0.
+  `"attachment": {"error": …}` with `--json`, and exits with that error's code rather than 0. The same
+  goes for creating a paste whose attachment can't be uploaded: the paste exists by then, with only the
+  text, so you still get its links, to share it as it is or delete it.
 - **On a terminal, a paste's text is printed without control characters** (escape sequences and the
   like, which a terminal would act on); newlines, tabs and carriage returns stay. Into a pipe or file,
   and with `--json`, the text is exact.

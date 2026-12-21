@@ -258,12 +258,32 @@ const plain = await createPaste({ text: "the quick brown fox" });
     URL.createObjectURL = (blob) => { blob.arrayBuffer().then((b) => window.__dl.push(Array.from(new Uint8Array(b)))); return create(blob); };
     HTMLAnchorElement.prototype.click = function () {};
   });
+  // The connection drops during the first download: nothing is lost.
+  await p.evaluate(() => {
+    const real = window.fetch;
+    window.fetch = async (url, options) => {
+      const response = await real(url, options);
+      if (!String(url).includes("/api/download-attachment/")) return response;
+      window.fetch = real;
+      await response.arrayBuffer();
+      throw new TypeError("network error");
+    };
+  });
   await p.click("#download-link");
+  await p.waitForFunction(() => /try again/.test(document.getElementById("download-status").textContent), { timeout: 20000 });
+  check("tickets: a last download that fails can be tried again", !(await p.$eval("#download-link", (e) => e.disabled)));
+  const [saved] = await Promise.all([
+    p.waitForResponse((r) => r.url().includes("/api/attachment-saved/"), { timeout: 20000 }),
+    p.click("#download-link"),
+  ]);
   await p.waitForFunction(() => window.__dl.length === 1, { timeout: 20000 });
   check("tickets: the viewer downloads the attachment", Buffer.compare(Buffer.from(await p.evaluate(() => window.__dl[0])), bytes) === 0);
-  // The burned paste and its file were deleted after the first download, so
-  // the page doesn't offer a second one (a click would only get a 404).
-  check("tickets: a burned paste's file is deleted after its download", !(await api(`/paste/${withFile.id}`)).ok);
+  // The burned paste and its file were deleted once the page had the file,
+  // so it doesn't offer another download (a click would only get a 404).
+  const ticket = { headers: { "X-Download-Ticket": saved.request().headers()["x-download-ticket"] } };
+  check("tickets: a burned paste's file is deleted after its download",
+    saved.status() === 204 && (await api(`/api/download-attachment/${withFile.id}`, ticket)).status === 404);
+  check("tickets: saying so without a ticket is refused", (await api(`/api/attachment-saved/${withFile.id}`, { method: "POST" })).status === 403);
   check("tickets: the page says the last view's download can't be repeated",
     (await p.$eval("#download-link", (e) => e.disabled)) && /last view/.test(await p.$eval("#download-status", (e) => e.textContent)),
     await p.$eval("#download-status", (e) => e.textContent));
@@ -271,6 +291,71 @@ const plain = await createPaste({ text: "the quick brown fox" });
   await new Promise((r) => setTimeout(r, 500));
   check("tickets: a forced second click downloads nothing", (await p.evaluate(() => window.__dl.length)) === 1);
   await p.close();
+}
+
+// ------------------------------------- failures that aren't the link's fault
+{
+  // Opens `url` with the first answer from `path` changed: "cut" loses it
+  // halfway, a number replaces it with that status.
+  const viewWith = async (url, path, change, password = null) => {
+    const p = await newPage();
+    await p.evaluateOnNewDocument((path, change) => {
+      const real = window.fetch;
+      let changed = false;
+      window.fetch = async (url, options) => {
+        if (changed || !String(url).includes(path)) return real(url, options);
+        changed = true;
+        if (change !== "cut") return new Response("", { status: change });
+        const bytes = new Uint8Array(await (await real(url, options)).arrayBuffer());
+        let sent = false;
+        return new Response(new ReadableStream({
+          pull(c) { if (sent) c.error(new TypeError("network error")); else c.enqueue(bytes.slice(0, bytes.length / 2)); sent = true; },
+        }), { status: 200 });
+      };
+    }, path, change);
+    await p.goto(local(url), { waitUntil: "networkidle0" });
+    if (password !== null) {
+      await p.waitForSelector("#password-modal.show");
+      await p.type("#password-input", password);
+      await p.click("#submit-password-btn");
+    }
+    await p.waitForFunction(() => ["decrypted-notice", "decrypt-error", "open-error", "password-error"].some((id) => !document.getElementById(id).hidden), { timeout: 20000 });
+    return p;
+  };
+  const text = (p, id) => p.$eval(id, (e) => (e.closest("[hidden]") ? "" : e.textContent.trim()));
+
+  const locked = await createPaste({ text: "locked", password: "pw" });
+  let p = await viewWith(locked.url, "/api/open/", "cut", "pw");
+  let said = await text(p, "#password-error");
+  check("open: a cut-off answer isn't called a wrong password", /connection/.test(said) && !/password didn't work/.test(said), said);
+  await p.click("#submit-password-btn");
+  await p.waitForFunction(() => !document.getElementById("decrypted-notice").hidden, { timeout: 20000 });
+  check("open: and trying again opens it", (await p.$eval("#view-area", (e) => e.textContent)) === "locked");
+  await p.close();
+  p = await viewWith(locked.url, "/api/open/", 502, "pw");
+  said = await text(p, "#password-error");
+  check("open: nor is a server error", /couldn't be opened/.test(said), said);
+  await p.close();
+
+  const plain = await createPaste({ text: "plain" });
+  p = await viewWith(plain.url, "/api/open/", "cut");
+  said = await text(p, "#open-error-text");
+  check("open: a cut-off answer isn't called a broken link", /connection/.test(said) && (await p.$eval("#decrypt-error", (e) => e.hidden)), said);
+  await p.close();
+
+  // A download ticket lasts an hour, or until the server restarts.
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "e2epaste-")), "late.bin");
+  fs.writeFileSync(file, "late");
+  const withFile = await createPaste({ text: "has a file", file });
+  for (const [status, expected] of [[403, /[Rr]eload the page/], [404, /isn't there/]]) {
+    p = await viewWith(withFile.url, "/api/download-attachment/", status);
+    if (await openIfAsked(p)) await p.waitForFunction(() => !document.getElementById("decrypted-notice").hidden);
+    await p.click("#download-link");
+    await p.waitForFunction(() => /failed|hour/.test(document.getElementById("download-status").textContent), { timeout: 20000 });
+    said = await text(p, "#download-status");
+    check(`download: a ${status} says what to do instead of "try again"`, expected.test(said), said);
+    await p.close();
+  }
 }
 
 // ------------------------------------------------------------ unlock limit

@@ -197,9 +197,9 @@
             {# The paste was created but its attachment didn't upload (js/pages/create.mjs). #}
             <div id="upload-failed" class="notice notice-danger" role="alert" hidden>
                 {{ icons.icon("alert") }}
-                <p class="mb-0">The attachment couldn't be uploaded, so the paste has only the text. Anyone opening it
-                    will see the attachment but won't be able to download it. You can delete the paste with the delete
-                    link below and try again.</p>
+                <p class="mb-0">The attachment couldn't be uploaded, so the paste has only the text.
+                    <span id="upload-refusal"></span> Anyone opening it will see the attachment but won't be able to
+                    download it. You can delete the paste with the delete link below and try again.</p>
             </div>
 
             <div class="notice notice-plain">

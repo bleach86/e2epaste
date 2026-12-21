@@ -238,14 +238,15 @@ async fn main() -> ExitCode {
     }
 }
 
-/// The exit code is 0, except for a paste whose attachment couldn't be saved.
+/// The exit code is 0, except for a paste whose attachment couldn't be
+/// uploaded or saved.
 async fn run(cli: Cli) -> Result<ExitCode, Error> {
     let out = Output {
         json: cli.json,
         quiet: cli.quiet,
     };
     match cli.command.unwrap_or(Command::Create(cli.create)) {
-        Command::Create(args) => create(args, &out).await?,
+        Command::Create(args) => return create(args, &out).await,
         Command::Get(args) => return get(args, &out).await,
         Command::Info(args) => info(args, &out).await?,
         Command::Delete(args) => {
@@ -346,7 +347,7 @@ fn read_password(args: &PasswordArgs) -> Result<Option<String>, Error> {
     Ok(None)
 }
 
-async fn create(args: CreateArgs, out: &Output) -> Result<(), Error> {
+async fn create(args: CreateArgs, out: &Output) -> Result<ExitCode, Error> {
     let site = site(&args.server)?;
     let text = match &args.file {
         Some(path) => std::fs::read(path)
@@ -386,11 +387,18 @@ async fn create(args: CreateArgs, out: &Output) -> Result<(), Error> {
     let created = created?;
 
     out.result(report::created(&created), || format!("{}\n", created.url));
-    out.note(&format!(
-        "Delete link (keep it to yourself): {}",
-        created.delete_url
-    ));
-    Ok(())
+    let delete_link = format!("Delete link (keep it to yourself): {}", created.delete_url);
+    let Some(error) = created.attachment.as_ref().and_then(|a| a.error.as_ref()) else {
+        out.note(&delete_link);
+        return Ok(ExitCode::SUCCESS);
+    };
+    // The paste exists by now, so this goes with its links rather than
+    // instead of them, and isn't quieted.
+    eprintln!("e2ep: the attachment wasn't uploaded, so the paste has only the text: {error}");
+    if !out.json {
+        eprintln!("{delete_link}");
+    }
+    Ok(ExitCode::from(error.exit_status()))
 }
 
 async fn get(args: GetArgs, out: &Output) -> Result<ExitCode, Error> {

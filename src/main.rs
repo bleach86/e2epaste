@@ -770,6 +770,7 @@ async fn rocket() -> _ {
                 security_tools,
                 tool_page,
                 access::download_attachment,
+                access::attachment_saved,
                 upload_attachment,
                 robots,
                 llms_txt,

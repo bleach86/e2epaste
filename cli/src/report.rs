@@ -4,6 +4,7 @@
 use serde_json::{json, Value};
 
 use crate::api::Limits;
+use crate::error::Error;
 use crate::ops::{CreatedPaste, GotPaste, PasteInfo};
 
 /// What `get` adds about a paste's contents, for programs and agents.
@@ -15,11 +16,13 @@ pub fn created(created: &CreatedPaste) -> Value {
         "url": created.url,
         "delete_url": created.delete_url,
         "id": created.id,
-        "expires_at": iso_time(now_ms() + created.expires_in * 1000),
+        "expires_at": iso_time(created.expires_at),
         "max_views": created.max_views,
         "delete_after_open_seconds": created.delete_after_open,
         "password": created.password,
-        "attachment": created.attachment.as_ref().map(|(name, size)| json!({ "name": name, "size": size })),
+        "attachment": created.attachment.as_ref().map(|a| {
+            with_error(json!({ "name": a.name, "size": a.size }), &a.error)
+        }),
     })
 }
 
@@ -35,18 +38,23 @@ pub fn got(got: &GotPaste) -> Value {
         "expires_at": got.expires.map(iso_time),
         "last_view": got.last_view,
         "attachment": got.attachment.as_ref().map(|a| {
-            let mut value = json!({
+            let value = json!({
                 "name": a.name,
                 "size": a.size,
                 "path": a.path.as_ref().map(|p| p.display().to_string()),
             });
-            if let Some(error) = &a.error {
-                value["error"] = json!(error.to_string());
-                value["error_code"] = json!(error.code());
-            }
-            value
+            with_error(value, &a.error)
         }),
     })
+}
+
+/// An attachment's JSON, with what went wrong if something did.
+fn with_error(mut attachment: Value, error: &Option<Error>) -> Value {
+    if let Some(error) = error {
+        attachment["error"] = json!(error.to_string());
+        attachment["error_code"] = json!(error.code());
+    }
+    attachment
 }
 
 pub fn info(paste: &PasteInfo) -> Value {
