@@ -613,15 +613,12 @@ async function createPaste() {
   // The paste exists from here on, whatever happens to the attachment: a
   // failed upload leaves the text paste in place (with an attachment that
   // can't be downloaded), so the link is shown either way, with the
-  // problem spelled out. A refused upload (a limit) is an error of its own.
+  // problem spelled out: without it the paste couldn't be opened or deleted.
   let uploadFailed = null;
   if (file) {
     try {
       await uploadFile(file, key, iv, data.id, data.upload_token);
     } catch (e) {
-      if (e instanceof RefusedError) {
-        throw e;
-      }
       console.error("Uploading the attachment failed", e);
       uploadFailed = e;
     }
@@ -643,6 +640,7 @@ async function createPaste() {
       password: password !== "",
       attachment: Boolean(file),
       uploadFailed: Boolean(uploadFailed),
+      uploadRefusal: uploadFailed instanceof RefusedError ? uploadFailed.message : "",
       remembered,
     },
   );
@@ -716,6 +714,7 @@ function showLink(url, deleteUrl, settings) {
   }
   document.getElementById("link-summary").replaceChildren(...chips);
   document.getElementById("upload-failed").hidden = !settings.uploadFailed;
+  document.getElementById("upload-refusal").textContent = settings.uploadRefusal;
   // Point at the delete link, since that's the way out.
   urlModalEl.querySelector(".delete-details").open = Boolean(settings.uploadFailed);
 

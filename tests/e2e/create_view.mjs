@@ -162,13 +162,14 @@ check("view: Ctrl+A still works in inputs", true);
 {
   const upload = async (answer) => {
     const p = await newPage();
+    p.on("dialog", (d) => d.dismiss());
     await p.goto(BASE + "/", { waitUntil: "networkidle0" });
     await p.evaluate((answer) => {
       const real = window.fetch;
       window.fetch = async (url, options) => {
         if (!String(url).includes("last=true")) return real(url, options);
+        if (typeof answer === "number") return new Response("{}", { status: answer });
         window.fetch = real;
-        if (answer === "refused") return new Response("", { status: 403 });
         // The server gets the chunk, but its answer never arrives.
         await real(url, options);
         throw new TypeError("network error");
@@ -177,13 +178,15 @@ check("view: Ctrl+A still works in inputs", true);
     await (await p.$("#fileInput")).uploadFile(uploadPath);
     await p.waitForFunction(() => !document.getElementById("attachment").hidden);
     await p.click("#submit-paste");
-    await p.waitForSelector("#url-modal.show", { timeout: 15000 });
-    const failed = await p.$eval("#upload-failed", (e) => !e.hidden);
+    const shown = await p.waitForSelector("#url-modal.show", { timeout: 15000 }).catch(() => null);
+    const failed = shown && (await p.$eval("#upload-failed", (e) => (e.hidden ? "" : e.textContent)));
     await p.close();
-    return failed;
+    return failed; // The warning by the link; null if there's no link.
   };
-  check("upload: a lost answer to the last chunk isn't a failure", !(await upload("lost")));
-  check("upload: a refused last chunk is one", await upload("refused"));
+  check("upload: a lost answer to the last chunk isn't a failure", (await upload("lost")) === "");
+  check("upload: a refused last chunk is one", /couldn't be uploaded/.test(await upload(403)));
+  const full = await upload(507);
+  check("upload: when the site runs out of space, the link is shown with the reason", /couldn't be uploaded/.test(full) && /out of storage/.test(full), String(full));
 }
 
 // ---------------------------------------------------------- drag and drop
