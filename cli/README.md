@@ -17,6 +17,8 @@ Download a build for Linux, macOS or Windows from the
 cargo install --git https://github.com/bleach86/e2epaste e2ep
 ```
 
+`e2ep mcp` (below) is the `mcp` feature, on by default; add `--no-default-features` to build without it.
+
 New pastes go to [e2epaste.xyz](https://e2epaste.xyz) unless you name another site running e2ePaste
 (paste format 4 or later; `e2ep limits` says if it can't use one).
 

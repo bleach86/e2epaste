@@ -6,6 +6,7 @@ pub mod api;
 pub mod crypto;
 pub mod error;
 pub mod link;
+#[cfg(feature = "mcp")]
 pub mod mcp;
 pub mod ops;
 pub mod report;
