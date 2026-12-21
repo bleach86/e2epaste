@@ -334,3 +334,112 @@ fn without_url(e: &reqwest::Error) -> String {
     }
     message
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    /// A site that hangs up on connections that have been idle for `idle`.
+    /// Returns a client for it, and how many connections it has had.
+    fn site(idle: Duration) -> (Api, Arc<AtomicUsize>) {
+        // Answers both /api/limits and /api/submit_paste.
+        let body = serde_json::json!({
+            "format_version": FORMAT_VERSION,
+            "max_paste_bytes": 1024,
+            "max_paste_label": "1 KB",
+            "id": "abcd1234",
+        })
+        .to_string();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let connections = Arc::new(AtomicUsize::new(0));
+        let count = connections.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                count.fetch_add(1, Ordering::SeqCst);
+                let (stream, body) = (stream.unwrap(), body.clone());
+                stream.set_read_timeout(Some(idle)).unwrap();
+                std::thread::spawn(move || while answer(&stream, &body).is_some() {});
+            }
+        });
+
+        // As main() does: reqwest is built without a TLS provider of its own.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        (Api::new(url.parse().unwrap()).unwrap(), connections)
+    }
+
+    /// Reads one request and answers it. `None` once there isn't another.
+    fn answer(mut stream: &TcpStream, body: &str) -> Option<()> {
+        let mut reader = BufReader::new(stream);
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).ok()? == 0 {
+                return None;
+            }
+            let line = line.trim_end().to_ascii_lowercase();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("content-length:") {
+                length = value.trim().parse().ok()?;
+            }
+        }
+        reader.read_exact(&mut vec![0; length]).ok()?;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .ok()
+    }
+
+    /// Blocks the thread, as stretching a password does (for over a minute on
+    /// a very slow computer), so the client can't notice a connection closing
+    /// in the meantime.
+    fn stretch_password() {
+        std::thread::sleep(Duration::from_millis(3200));
+    }
+
+    #[tokio::test]
+    async fn idle_connections_arent_reused() {
+        let (api, connections) = site(Duration::from_secs(60));
+        api.limits().await.unwrap();
+        api.limits().await.unwrap();
+        assert_eq!(connections.load(Ordering::SeqCst), 1, "reused while fresh");
+
+        stretch_password();
+        api.limits().await.unwrap();
+        assert_eq!(connections.load(Ordering::SeqCst), 2, "a new one after 3 s");
+    }
+
+    #[tokio::test]
+    async fn creates_after_the_site_hung_up() {
+        let (api, _) = site(Duration::from_secs(1));
+        api.limits().await.unwrap();
+        stretch_password();
+        let paste = NewPaste {
+            content: String::new(),
+            iv: Vec::new(),
+            expires_in: 600,
+            max_views: None,
+            delete_after_open: None,
+            key_fragment: String::new(),
+            has_password: false,
+            version: FORMAT_VERSION,
+            title: String::new(),
+            syntax: "auto".into(),
+            file_name: None,
+            file_size: None,
+            access_hash: String::new(),
+        };
+        // Creating isn't retried, so it fails if it's sent on the connection
+        // the site closed.
+        api.create(&paste).await.unwrap();
+    }
+}
