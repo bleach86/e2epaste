@@ -62,8 +62,15 @@ pub struct CreatedPaste {
     pub max_views: Option<u64>,
     pub delete_after_open: Option<u64>,
     pub password: bool,
-    /// Name and size.
-    pub attachment: Option<(String, u64)>,
+    pub attachment: Option<UploadedAttachment>,
+}
+
+pub struct UploadedAttachment {
+    pub name: String,
+    pub size: u64,
+    /// Why it wasn't uploaded. The paste is still reported: it exists by
+    /// then, and its links are the only way to open or delete it.
+    pub error: Option<Error>,
 }
 
 pub async fn create(options: CreateOptions, progress: Progress<'_>) -> Result<CreatedPaste, Error> {
@@ -154,13 +161,24 @@ pub async fn create(options: CreateOptions, progress: Progress<'_>) -> Result<Cr
         .delete_token
         .ok_or_else(|| Error::Network("the site didn't send a delete token".into()))?;
 
-    if let Some((path, _, size)) = &attachment {
-        let token = created
-            .upload_token
-            .as_deref()
-            .ok_or_else(|| Error::Network("the site didn't send an upload token".into()))?;
-        upload(&api, &secrets, &created.id, token, path, *size, progress).await?;
-    }
+    let attachment = match attachment {
+        None => None,
+        Some((path, name, size)) => {
+            let uploaded = match created.upload_token.as_deref() {
+                Some(token) => {
+                    upload(&api, &secrets, &created.id, token, &path, size, progress).await
+                }
+                None => Err(Error::Network(
+                    "the site didn't send an upload token".into(),
+                )),
+            };
+            Some(UploadedAttachment {
+                name,
+                size,
+                error: uploaded.err(),
+            })
+        }
+    };
 
     let site = options.site.as_str();
     Ok(CreatedPaste {
@@ -171,7 +189,7 @@ pub async fn create(options: CreateOptions, progress: Progress<'_>) -> Result<Cr
         max_views: options.max_views,
         delete_after_open: options.delete_after_open,
         password: password.is_some(),
-        attachment: attachment.map(|(_, name, size)| (name, size)),
+        attachment,
     })
 }
 

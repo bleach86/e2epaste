@@ -4,6 +4,7 @@
 // make a v3 paste (E2EPASTE_TEST_LEGACY_PASTES) to check those still open.
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import * as C from "../../js/crypto.mjs";
@@ -79,6 +80,40 @@ const errors = [];
   const plain = await e2ep([], { input: "plain" });
   check("create: stdout is only the link", plain.code === 0 && /^http:\/\/[^\s]+\/s\/\w+#[\w-]{22}\n$/.test(plain.stdout), JSON.stringify(plain.stdout));
   check("create: the delete link goes to stderr", /Delete link .*\/delete\//.test(plain.stderr));
+}
+
+// --------------------------------------------- an attachment that won't upload
+{
+  // The site, except that it refuses attachments once the paste is created.
+  const site = http.createServer(async (req, res) => {
+    if (req.url.startsWith("/api/upload-attachment/")) {
+      req.resume();
+      res.writeHead(403).end();
+      return;
+    }
+    const body = req.method === "POST" ? Buffer.concat(await req.toArray()) : undefined;
+    const answer = await fetch(BASE + req.url, { method: req.method, body, headers: { "Content-Type": "application/json" } });
+    res.writeHead(answer.status, { "Content-Type": "application/json" }).end(await answer.text());
+  });
+  await new Promise((listening) => site.listen(0, "127.0.0.1", listening));
+  const env = { E2EPASTE_SERVER: `http://127.0.0.1:${site.address().port}` };
+  const filePath = path.join(work, "refused.bin");
+  fs.writeFileSync(filePath, random(1000));
+
+  const r = await e2ep(["--json", "--attach", filePath], { input: "the text", env });
+  check("upload refused: exit 7, with the links and what went wrong",
+    r.code === 7 && /\/s\//.test(r.json?.url) && /\/delete\//.test(r.json?.delete_url) && r.json.attachment?.error_code === "refused" && r.json.attachment.name === "refused.bin",
+    r.code + " " + r.stdout + r.stderr);
+  const got = await e2ep(["get", local(r.json.url), "--json", "--no-attachment"]);
+  check("upload refused: the paste opens with its text", got.json?.text === "the text", got.stdout + got.stderr);
+  const deleted = await e2ep(["delete", local(r.json.delete_url), "--json"]);
+  check("upload refused: its delete link works", deleted.json?.deleted === true, deleted.stdout + deleted.stderr);
+
+  const plain = await e2ep(["--quiet", "--attach", filePath], { input: "the text", env });
+  check("upload refused: stdout is only the link, the rest is on stderr even with --quiet",
+    plain.code === 7 && /^http:\/\/\S+\/s\/\S+\n$/.test(plain.stdout) && /wasn't uploaded/.test(plain.stderr) && /\/delete\//.test(plain.stderr),
+    plain.code + " " + plain.stdout + plain.stderr);
+  site.close();
 }
 
 // ------------------------------------------------------- browser -> e2ep
