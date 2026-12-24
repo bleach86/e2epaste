@@ -35,3 +35,10 @@ updates:
     groups:
       npm:
         patterns: ["*"]
+    ignore:
+      # 11.13's CSS, C++ and Swift grammars score every number (CSS) and
+      # every call (C++, Swift), so auto-detection takes JavaScript for C++,
+      # Go for Swift and logs and diffs for CSS (tests/e2e/
+      # markdown_and_detection.mjs). Try again with 11.14.
+      - dependency-name: highlight.js
+        versions: ["11.13.x"]
